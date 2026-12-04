@@ -27,6 +27,8 @@ describe('doRequest', () => {
   before(async () => {
     // API_KEY is read when the module loads, so set it before importing.
     process.env.API_KEY = TEST_API_KEY;
+    // Enable debug logging so the redaction test exercises the log path.
+    process.env.DEBUG = 'true';
     await import('./index.mjs');
     server = getTestServer('doRequest');
   });
@@ -53,6 +55,18 @@ describe('doRequest', () => {
         .send({});
     assert.equal(res.status, 401);
     assert.deepEqual(res.body, {message: 'ERROR: Unauthorized'});
+  });
+
+  it('never logs the API key', async () => {
+    const logged = [];
+    const original = console.log;
+    console.log = (...args) => logged.push(JSON.stringify(args));
+    try {
+      await supertest(server).post('/').set('X-Api-Key', TEST_API_KEY).send({});
+    } finally {
+      console.log = original;
+    }
+    assert.ok(logged.every((line) => !line.includes(TEST_API_KEY)));
   });
 
   it('rejects non-POST requests', async () => {

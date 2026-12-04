@@ -38,7 +38,8 @@ import functions from '@google-cloud/functions-framework';
 */
 
 const API_KEY = process.env.API_KEY || '';
-const DEBUG = process.env.DEBUG || false;
+// Only the literal string 'true' enables debug logging (DEBUG=false is off).
+const DEBUG = process.env.DEBUG === 'true';
 
 
 /**
@@ -51,7 +52,8 @@ async function doPost(req, res) {
   // get X-Api-Key header from request
   const headers = req.headers;
 
-  DEBUG && console.log(headers);
+  // Never log the API key, even in debug mode.
+  DEBUG && console.log({...headers, 'x-api-key': '[REDACTED]'});
 
   if (headers['x-api-key'] === undefined) {
     console.error('x-api-key header missing');
