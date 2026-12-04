@@ -22,6 +22,7 @@ The primary goal of this webhook is to receive secure API calls from the Google 
       * Structured JSON logs with severity levels for Cloud Logging and alerting.
       * The deployment pipeline is governed by a dedicated, least-privilege **IAM Service Account**.
   * **Developer-Friendly**: Includes scripts for local development, testing, and code linting to ensure code quality and consistency.
+  * **Continuous Integration**: A GitHub Actions workflow lints, tests, and audits dependencies on Node.js 24 and 26 for every push and pull request, and Dependabot opens weekly update PRs.
   * **Portable & Future-Proof**: The build configuration is decoupled from the source repository, making it easy to use with any Git provider (e.g., Google Source, GitHub, GitLab, Bitbucket) without changing the build logic.
 
 -----
@@ -63,7 +64,9 @@ graph TD
 ```
 .
 ├── .github/
-│   └── dependabot.yml # Automated dependency update PRs.
+│   ├── dependabot.yml # Automated dependency update PRs.
+│   └── workflows/
+│       └── ci.yml     # GitHub Actions: lint, test and audit on every push and PR.
 ├── cloudbuild.yaml   # CI/CD pipeline definition for Google Cloud Build.
 ├── index.mjs         # The main Cloud Function source code.
 ├── index.test.mjs    # Automated tests for the function.

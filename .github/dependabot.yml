@@ -29,3 +29,12 @@ updates:
         dependency-type: "development"
         update-types: ["minor", "patch"]
 
+
+  # GitHub Actions used by .github/workflows (pinned to commit SHAs).
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    groups:
+      github-actions:
+        patterns: ["*"]
