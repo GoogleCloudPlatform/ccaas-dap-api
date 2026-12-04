@@ -77,7 +77,7 @@ Before setting up, ensure you have:
 
   * A **Google Cloud Project**.
   * The **gcloud command-line tool** installed and authenticated (`gcloud auth login`).
-  * **Node.js 26** (LTS) or later and **npm** installed on your local machine.
+  * **Node.js 24** or later (26 LTS recommended) and **npm** installed on your local machine.
   * A **Git repository** (like the one you mentioned: `https://ccaas-incubation-internal.googlesource.com/ccaas-DAP-API`) containing the project files.
   * The following **IAM roles** for your user account or the account running the setup commands:
       * `Project IAM Admin` (or roles sufficient to create service accounts and grant permissions)
