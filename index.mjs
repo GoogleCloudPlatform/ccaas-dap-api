@@ -14,85 +14,143 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
+import {createHash, timingSafeEqual} from 'node:crypto';
 import functions from '@google-cloud/functions-framework';
 
 /*
-  Instructions on full setup fond here:
-  https://docs.google.com/document/d/19_lcn1syxQEtmz4iOq9BRNfcpu1_J3Mn5YMLA9v-Q1Y/edit?tab=t.0
+  Example webhook for the Google CCaaS API Response Direct Access Point (DAP).
+  See README.md for full setup instructions.
 
-  Notes:
-   1) API KEY must be stored in secret manager.
-      It is passed into Cloud Function using env variable.
-   2) API KEY is passed in POST request via X-Api-Key header
-   3) The cloudbuild.yaml can be used with Cloud Build:
-       a)  It enables Secret Manager API
-       b)  It creates the secret DAP_API_KEY
-           - you will need to create the secret and set the value of this
-             secret to your very secret value
-       c)  The Project ID must be set via build substitution
-           variable _PROJECT_ID
-       d)  The service account name is set via build substitution variable
-           _SERVICE_ACCOUNT and has roles:
-         i) roles/secretmanager.secretAccessor
-         ii) roles/run.invoker
+  Configuration (environment variables):
+    API_KEY           (required) Secret API key, injected from Secret Manager.
+    API_KEY_PREVIOUS  (optional) Previous API key, accepted during a key
+                      rotation so the CCaaS can be updated without downtime.
+    DEBUG             (optional) Set to 'true' to log request details. API keys
+                      are never logged and personal data is masked.
 */
 
-const API_KEY = process.env.API_KEY || '';
-// Only the literal string 'true' enables debug logging (DEBUG=false is off).
-const DEBUG = process.env.DEBUG === 'true';
-
+const UNAUTHORIZED = {message: 'ERROR: Unauthorized'};
 
 /**
- * Processes the authenticated POST request from the DAP API.
- * @param {object} req The Express request object.
- * @param {object} res The Express response object.
- * @return {object} A JSON response to control call routing.
+ * Writes a structured log entry that Cloud Logging parses into a LogEntry
+ * with the given severity.
+ * @param {string} severity Cloud Logging severity, e.g. 'INFO' or 'ERROR'.
+ * @param {string} message Human-readable message.
+ * @param {object} [fields] Additional structured fields.
  */
-async function doPost(req, res) {
-  // get X-Api-Key header from request
-  const headers = req.headers;
-
-  // Never log the API key, even in debug mode.
-  DEBUG && console.log({...headers, 'x-api-key': '[REDACTED]'});
-
-  if (headers['x-api-key'] === undefined) {
-    console.error('x-api-key header missing');
-    return res.status(401).json({'message': 'ERROR: Unauthorized'});
+export function log(severity, message, fields = {}) {
+  const entry = JSON.stringify({severity, message, ...fields});
+  if (severity === 'ERROR' || severity === 'WARNING') {
+    console.error(entry);
+  } else {
+    console.log(entry);
   }
-
-  if (headers['x-api-key'] != API_KEY) {
-    console.error('x-api-key missmatch');
-    return res.status(401).json({'message': 'ERROR: Unauthorized'});
-  }
-
-  DEBUG && console.log(req.body);
-
-  // perform DAP Route
-  const response = {'dap_route': true};
-
-  // route to specific menu ID
-  // const response = {'menu_id': 79};
-
-  DEBUG && console.log(response);
-
-  return res.json(response);
 }
 
 /**
- * The main entry point for the Cloud Function. It handles HTTP requests,
- * checks the method, and routes POST requests to the doPost function.
- * @param {object} req The Express request object, containing headers and body.
- * @param {object} res The Express response object used to send a reply.
+ * Masks personal data (phone numbers, email addresses) in a value so it can be
+ * logged safely. Phone numbers keep their last 4 digits; emails keep their
+ * domain.
+ * @param {*} value Any JSON-compatible value.
+ * @return {*} A copy of the value with personal data masked.
  */
-functions.http('doRequest', async (req, res) => {
-  // check if Post request
-  switch (req.method) {
-    case 'POST':
-      await doPost(req, res);
-      break;
-
-    default:
-      return res.status(401).json({'message': 'ERROR: Unauthorized'});
+export function maskPersonalData(value) {
+  if (typeof value === 'string') {
+    if (/^[^@\s]+@[^@\s]+$/.test(value)) {
+      return `***@${value.split('@')[1]}`;
+    }
+    const digits = value.replace(/\D/g, '');
+    if (digits.length >= 7) {
+      return `***${digits.slice(-4)}`;
+    }
+    return value;
   }
-});
+  if (typeof value === 'number' && String(Math.abs(value)).length >= 7) {
+    return `***${String(Math.abs(value)).slice(-4)}`;
+  }
+  if (Array.isArray(value)) {
+    return value.map(maskPersonalData);
+  }
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(
+        Object.entries(value).map(([k, v]) => [k, maskPersonalData(v)]));
+  }
+  return value;
+}
 
+/**
+ * Compares two strings in constant time. Both values are hashed first so the
+ * comparison does not leak the length of the expected key.
+ * @param {string} provided The value supplied by the caller.
+ * @param {string} expected The configured secret.
+ * @return {boolean} True if the values are equal.
+ */
+function safeEqual(provided, expected) {
+  const a = createHash('sha256').update(provided).digest();
+  const b = createHash('sha256').update(expected).digest();
+  return timingSafeEqual(a, b);
+}
+
+/**
+ * Creates the HTTP handler for the DAP webhook.
+ * @param {object} config Handler configuration.
+ * @param {string[]} config.apiKeys Accepted API keys. Empty values are
+ *     ignored; if none remain, every request is rejected (fail closed).
+ * @param {boolean} config.debug Whether to log request details.
+ * @return {function(object, object): void} An Express-style handler.
+ */
+export function createHandler({apiKeys, debug}) {
+  const keys = apiKeys.filter((key) => typeof key === 'string' && key !== '');
+
+  if (keys.length === 0) {
+    log('ERROR', 'API_KEY is not configured; all requests will be rejected');
+  }
+
+  return (req, res) => {
+    if (req.method !== 'POST') {
+      res.set('Allow', 'POST');
+      return res.status(405).json({message: 'ERROR: Method Not Allowed'});
+    }
+
+    if (keys.length === 0) {
+      log('ERROR', 'Rejected request: API_KEY is not configured');
+      return res.status(500).json({message: 'ERROR: Server misconfigured'});
+    }
+
+    const providedKey = req.get('x-api-key');
+    if (typeof providedKey !== 'string' || providedKey === '') {
+      log('WARNING', 'Rejected request: X-Api-Key header missing');
+      return res.status(401).json(UNAUTHORIZED);
+    }
+
+    // Check every key (no short-circuit) so timing doesn't reveal a match.
+    const matches = keys.map((key) => safeEqual(providedKey, key));
+    if (!matches.includes(true)) {
+      log('WARNING', 'Rejected request: X-Api-Key mismatch');
+      return res.status(401).json(UNAUTHORIZED);
+    }
+
+    if (debug) {
+      log('DEBUG', 'DAP request', {
+        headers: {...req.headers, 'x-api-key': '[REDACTED]'},
+        body: maskPersonalData(req.body),
+      });
+    }
+
+    // Routing logic goes here. Return one of:
+    //   {dap_route: true}   route the session via this direct access point
+    //   {menu_id: 79}       route to a specific IVR menu ID
+    const response = {dap_route: true};
+
+    if (debug) {
+      log('DEBUG', 'DAP response', {response});
+    }
+
+    return res.json(response);
+  };
+}
+
+functions.http('doRequest', createHandler({
+  apiKeys: [process.env.API_KEY, process.env.API_KEY_PREVIOUS],
+  debug: process.env.DEBUG === 'true',
+}));

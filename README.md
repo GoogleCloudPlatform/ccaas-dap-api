@@ -12,11 +12,14 @@ The primary goal of this webhook is to receive secure API calls from the Google 
 
 ## Key Features
 
-  * **Serverless & Scalable**: Runs as a Google Cloud Function, automatically scaling from zero to handle any load. This ensures high availability and cost-efficiency.
+  * **Serverless & Scalable**: Runs as a Google Cloud Function that scales automatically with load. One warm instance is kept by default so callers never wait on a cold start, and each instance handles up to 80 concurrent requests.
   * **Automated CI/CD Pipeline**: Integrates with Google Cloud Build for a complete Continuous Integration/Continuous Deployment pipeline. Every `git push` to the `main` branch automatically lints, tests, scans, and deploys the function.
   * **Secure by Design**:
-      * Uses a **secret API key** for authenticating requests from the Google CCaaS.
-      * API keys are securely managed using **Google Secret Manager**.
+      * Uses a **secret API key** for authenticating requests from the Google CCaaS, compared in constant time.
+      * API keys are securely managed using **Google Secret Manager**, with support for zero-downtime key rotation.
+      * **Fails closed**: if no API key is configured, every request is rejected.
+      * API keys are never logged, and phone numbers and email addresses are masked in debug logs.
+      * Structured JSON logs with severity levels for Cloud Logging and alerting.
       * The deployment pipeline is governed by a dedicated, least-privilege **IAM Service Account**.
   * **Developer-Friendly**: Includes scripts for local development, testing, and code linting to ensure code quality and consistency.
   * **Portable & Future-Proof**: The build configuration is decoupled from the source repository, making it easy to use with any Git provider (e.g., Google Source, GitHub, GitLab, Bitbucket) without changing the build logic.
@@ -46,7 +49,8 @@ graph TD
 graph TD
     A[Google CCaaS] -- POST Request w/ X-Api-Key --> B(Cloud Function URL);
     B -- invokes --> C{Node.js Function};
-    C -- checks --> D[X-Api-Key matches Secret?];
+    C -- non-POST --> M[Return 405 Method Not Allowed];
+    C -- POST --> D[X-Api-Key matches Secret?];
     D -- Yes --> E[Execute Routing Logic];
     E --> F["Return JSON Response e.g., {'dap_route': true}"];
     D -- No --> G[Return 401 Unauthorized];
@@ -58,6 +62,8 @@ graph TD
 
 ```
 .
+├── .github/
+│   └── dependabot.yml # Automated dependency update PRs.
 ├── cloudbuild.yaml   # CI/CD pipeline definition for Google Cloud Build.
 ├── index.mjs         # The main Cloud Function source code.
 ├── index.test.mjs    # Automated tests for the function.
@@ -78,7 +84,7 @@ Before setting up, ensure you have:
   * A **Google Cloud Project**.
   * The **gcloud command-line tool** installed and authenticated (`gcloud auth login`).
   * **Node.js 24** or later (26 LTS recommended) and **npm** installed on your local machine.
-  * A **Git repository** (like the one you mentioned: `https://ccaas-incubation-internal.googlesource.com/ccaas-DAP-API`) containing the project files.
+  * A **Git repository** (for example, a fork of this repository on GitHub) containing the project files.
   * The following **IAM roles** for your user account or the account running the setup commands:
       * `Project IAM Admin` (or roles sufficient to create service accounts and grant permissions)
       * `Secret Manager Admin`
@@ -127,9 +133,12 @@ gcloud projects add-iam-policy-binding $PROJECT_ID \
 gcloud secrets create DAP_API_KEY \
   --replication-policy="automatic"
 
-# Add the first version of your secret value.
-# Replace "your-very-secret-api-key" with a securely generated key.
-printf "your-very-secret-api-key" | gcloud secrets versions add DAP_API_KEY --data-file=-
+# Generate a strong random key (32 bytes) and store it as the first version.
+# Generating it this way keeps the key out of your shell history.
+openssl rand -base64 32 | tr -d '\n' | gcloud secrets versions add DAP_API_KEY --data-file=-
+
+# Read the key back when you need to enter it in the Google CCaaS.
+gcloud secrets versions access latest --secret=DAP_API_KEY
 ```
 
 ### Step 3: Configure and Enable the Cloud Build Trigger
@@ -166,12 +175,35 @@ You can monitor the build progress in the Cloud Build history. Once it succeeds,
 
 The function's behavior is configured with environment variables.
 
-| Variable  | Description                                      | Default |
-| :-------- | :----------------------------------------------- | :------ |
-| `API_KEY` | (Required) The secret API key for validation.    | `''`    |
-| `DEBUG`   | If `true`, enables verbose logging of headers/body. | `false` |
+| Variable           | Description                                      | Default |
+| :----------------- | :----------------------------------------------- | :------ |
+| `API_KEY`          | (Required) The secret API key for validation. If it is missing or empty, every request is rejected with `500`. | (none) |
+| `API_KEY_PREVIOUS` | (Optional) The previous API key, accepted alongside `API_KEY` during a key rotation. | (none) |
+| `DEBUG`            | Only the value `true` enables debug logging of request headers and body. API keys are always redacted, and phone numbers and email addresses are masked. | `false` |
 
 **Note**: `API_KEY` is set securely via the `--set-secrets` flag in the `cloudbuild.yaml` and should not be set manually.
+
+### Rotating the API Key Without Downtime
+
+1.  Note the version number of the current key (for example, `1`), then add a new one:
+    ```bash
+    gcloud secrets versions list DAP_API_KEY
+    openssl rand -base64 32 | tr -d '\n' | gcloud secrets versions add DAP_API_KEY --data-file=-
+    ```
+2.  Redeploy so the function accepts both the new key and the old one:
+    ```bash
+    gcloud functions deploy ccaip-dap-api --gen2 --region=us-central1 --source=. \
+      --entry-point=doRequest --trigger-http --runtime=nodejs26 \
+      --update-secrets=API_KEY=DAP_API_KEY:latest,API_KEY_PREVIOUS=DAP_API_KEY:1
+    ```
+3.  Enter the new key in the Google CCaaS (see [Google CCaaS Setup](#google-ccaas-setup)) and test the connection.
+4.  Stop accepting the old key, then disable its secret version:
+    ```bash
+    gcloud functions deploy ccaip-dap-api --gen2 --region=us-central1 --source=. \
+      --entry-point=doRequest --trigger-http --runtime=nodejs26 \
+      --remove-secrets=API_KEY_PREVIOUS
+    gcloud secrets versions disable 1 --secret=DAP_API_KEY
+    ```
 
 ### Build Configuration
 
@@ -183,7 +215,9 @@ The `cloudbuild.yaml` uses substitution variables for flexibility. These are set
 | `_SERVICE_ACCOUNT`| (Required) The name of the function's service account. | (none)        |
 | `_REGION`         | The Google Cloud region to deploy the function to. | `us-central1` |
 | `_MEMORY`         | The memory allocated to the function.          | `512mb`       |
-| `_MIN_INSTANCES`  | The minimum number of warm instances for the function. | `0`           |
+| `_MIN_INSTANCES`  | The minimum number of warm instances. Keeps callers from waiting on a cold start. Set to `0` to scale to zero. | `1`           |
+| `_CPU`            | vCPUs per instance. Must be at least `1` for concurrency above 1. | `1`           |
+| `_CONCURRENCY`    | The maximum concurrent requests per instance.  | `80`          |
 | `_DEBUG`          | Sets the DEBUG environment variable in the function. | `false`       |
 
 -----

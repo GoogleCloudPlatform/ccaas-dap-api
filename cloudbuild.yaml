@@ -44,7 +44,7 @@ steps:
       - 'gcloud'
       - 'functions'
       - 'deploy'
-      - 'ccaas-dap-api'
+      - 'ccaip-dap-api'
       - '--gen2'
       - '--region=${_REGION}'
       - '--source=.'
@@ -57,6 +57,8 @@ steps:
       - '--allow-unauthenticated'
       - '--ingress-settings=all'
       - '--min-instances=${_MIN_INSTANCES}'
+      - '--cpu=${_CPU}'
+      - '--concurrency=${_CONCURRENCY}'
       - '--max-instances=100'
       - '--memory=${_MEMORY}'
       - '--service-account=$_SERVICE_ACCOUNT@$_PROJECT_ID.iam.gserviceaccount.com'
@@ -66,7 +68,11 @@ substitutions:
   _REGION: 'us-central1'
   _DEBUG: 'false'
   _MEMORY: '512MB'
-  _MIN_INSTANCES: '0'
+  # Keep one warm instance so callers never wait on a cold start in the IVR.
+  _MIN_INSTANCES: '1'
+  # Concurrency above 1 requires at least 1 vCPU.
+  _CPU: '1'
+  _CONCURRENCY: '80'
   # _SERVICE_ACCOUNT and _PROJECT_ID must be provided when you run the build or configure the trigger.
 
 timeout: '1200s'
