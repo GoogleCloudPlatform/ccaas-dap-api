@@ -61,6 +61,7 @@ graph TD
 ├── cloudbuild.yaml   # CI/CD pipeline definition for Google Cloud Build.
 ├── index.mjs         # The main Cloud Function source code.
 ├── index.test.mjs    # Automated tests for the function.
+├── eslint.config.mjs # ESLint (flat config) linting rules.
 ├── package-lock.json # Records exact versions of dependencies.
 ├── package.json      # Project metadata, scripts, and dependencies.
 ├── LICENSE           # Apache License 2.0 file.
@@ -76,7 +77,7 @@ Before setting up, ensure you have:
 
   * A **Google Cloud Project**.
   * The **gcloud command-line tool** installed and authenticated (`gcloud auth login`).
-  * **Node.js** and **npm** installed on your local machine.
+  * **Node.js 26** (LTS) or later and **npm** installed on your local machine.
   * A **Git repository** (like the one you mentioned: `https://ccaas-incubation-internal.googlesource.com/ccaas-DAP-API`) containing the project files.
   * The following **IAM roles** for your user account or the account running the setup commands:
       * `Project IAM Admin` (or roles sufficient to create service accounts and grant permissions)

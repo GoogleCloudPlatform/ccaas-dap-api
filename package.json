@@ -5,22 +5,26 @@
   "main": "index.mjs",
   "type": "module",
   "engines": {
-    "node": ">=20.0.0"
+    "node": ">=26.0.0"
   },
   "scripts": {
     "start": "functions-framework --target=doRequest --port=8080",
-    "lint": "eslint . --ext .js,.mjs",
+    "lint": "eslint .",
     "test": "node --test",
-    "deploy": "gcloud functions deploy ccaip-dap-api --gen2 --trigger-http --runtime=nodejs20 --source=. --entry-point=doRequest --allow-unauthenticated"
+    "deploy": "gcloud functions deploy ccaas-dap-api --gen2 --trigger-http --runtime=nodejs26 --source=. --entry-point=doRequest --allow-unauthenticated"
   },
   "author": "",
   "license": "Apache-2.0",
   "dependencies": {
-    "@google-cloud/functions-framework": "^3.3.0"
+    "@google-cloud/functions-framework": "^5.0.5"
   },
   "devDependencies": {
-    "eslint": "^8.57.0",
-    "eslint-config-google": "^0.14.0",
-    "supertest": "^7.0.0"
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.16.0",
+    "globals": "^17.15.0",
+    "supertest": "^7.3.2"
+  },
+  "overrides": {
+    "uuid": "^14.0.3"
   }
 }
